@@ -1,0 +1,995 @@
+# ABCLua
+
+
+## Description
+Simple ABC parsing for Lua. This library can read a reasonable
+subset of ABC 2.1 and generate Lua tables representing the song structure.
+
+It can transform ABC source into a token stream, transform a token 
+stream into an ABC string, transform a token stream into an event stream
+(with timing, repeats expanded etc.), and transform these event streams into MIDI.
+
+## Supported features
+
+ABCLua supports most of the 2.1 standard; tested features include:
+
+* All standard note descriptions and tune metadata fields
+* Complex meters `M:(1+4+2)/8`
+* Full key definitions `K:C locrian ^c _g alto t=-2`
+* Multi-tune songbooks 
+* Tuplets `(3 abc (5:2:7 abcdefg`
+* Aligned lyrics  `+w: th-ese wor-ds are al-igned in the event stre-a-m`  
+* Grace notes, decorations `{cf}!fermata!~G`
+* Slurs and chords `(ABC)` and `[Ceg]`
+* Named chords `"Cm7"C G F | "Dmaj" D e' f |`
+* Repeats (with variable counts, such as `|::: :::|`) and variant endings `|: abc :|1 def |2 fed ||`
+* Parts with variant endings 
+* Multi-voice songs `V:v1`
+* Voice overlay with `&`
+* Macros, user macros and transposing macros
+* `abc-include` to include files
+* `propagate-accidental` rules
+
+
+Extended features include:
+
+* Fractional accidentals for microtonal music `^/2C` (also in key definitions: `K:C ^/4f`) 
+* Nested tuplets (e.g. `(7:5:7 A A (3 A A A A A`)
+* Ratio for broken rhythm can be set with directive `%%set-broken-ratio`
+
+
+
+See `tests/test_abc.lua` for examples of these in use.
+
+ABCLua comes with a package which performs most of the operations of abc2midi `abc_to_midi.lua` (including chords, drums, accentuation etc.)
+
+
+### Requires: 
+* [Lua 5.1+](http://www.lua.org)
+* [LPeg](http://www.inf.puc-rio.br/~roberto/lpeg)
+
+### Optional:    
+* [MIDI.lua](http://www.pjb.com.au/comp/lua/MIDI.html)
+
+## Examples
+
+ABCLua comes with a few simple examples:
+
+* `examples/ascii_score.lua` Produces a crude ASCII score rendering of the given abc file.
+* `examples/combine_abc.lua` Takes a directory of ABC files, and combines them into a single songbook.
+* `examples/instrument_matching.lua` Takes an ABC file, finds the best transposition to play on a high D whistle, and prints the transposed tune to standard out.
+* `examples/separate_abc.lua` Takes a songbook ABC file, and separates each tune into its own file.
+* `examples/text_index.lua` Takes an ABC file, and writes out a plaintext index sheet, with the metadata for each song in the file.
+* `examples/html_index.lua` Takes a directory of ABC files, and writes out a searchable/sortable HTML index for all the files. (uses [list.js](http://listjs.com))
+* `examples/synthesize.lua` Takes an ABC file, and crudely synthesises a wav file from it. This is just a demo -- it's very inefficient!
+* `examples/transpose.lua` Takes an ABC file, and transposes it to the given key, or by the given number of semitones, and writes the new tune to standard out.
+* `examples/tune_db.lua` Simple SQLLite database of tunes; can index tunes from files, list and search the database.
+* `examples/abc_from_midi.lua` Very primitive MIDI -> ABC converter. 
+* `examples/hum_rhythm.lua` Prints the "humming rhythm" of a tune out (*daaaaa-da-daah daaaah-dah*...)
+* `examples/auto_chords.lua` Guesses automatic chords for a tune and writes an ABC file with them inserted to standard out.
+
+It also comes with a fairly complete clone of **abc2midi**. `abc_to_midi.lua` will take an ABC file and produce a corresponding MIDI file. See [the guide](abcluamidi.html) for more information.
+    
+## Using
+You can use this file just by requiring `abclua_all.lua` (or `abclua_small.lua`, which is the same, but compressed to make it much smaller), which has all the
+functions in one single file as a convenience.
+
+    require "abclua_all.lua"
+    
+Requiring `abclua` is equivalent, but instead loads all of the subpackages from `src/`, which is less convenient for packaging when embedding.
+
+#### Usage examples
+
+    -- Write the first tune in an ABC file as a MIDI file
+    local abclua = require "abclua_all"
+    -- Assuming you have Peter J. Billam's MIDI.lua
+    tunes = abclua.parse_abc_file('skye.abc')
+    abclua.make_midi(tunes[1], 'skye.mid')   
+    
+    -- Parse ABC from stdin, and emit the reproduced
+    -- ABC notation back to stdout.
+    local abclua = require "abclua_all"
+    local input = io.read('*a')
+    local songs = abclua.parse_abc_multisong(input)
+    io.write(abclua.abc_from_songs(songs))
+    
+
+#### Token streams and event streams
+ABCLua has three main functions: *parsing* ABC text into a sequence of tokens; *emitting* ABC text from a sequence of tokens; and *compiling* token sequences into event sequences. 
+
+The compilation procedure expands repetitions, parts, voices, etc. and applies timing and pitching information to notes. The output format can easily be translated to MIDI or to another playback or display format.
+
+A *token stream* is a table of tokens which are one-to-one mappable to ABC notation. These are generated by the parser and are processed by 
+the emitter into ABC strings. 
+
+A *event stream* is table of events, each of which represents a change in state with a definite time. 
+
+## Test scripts
+
+* `tests/reproduce_abc.lua` takes a filename as an argument, and creates a file called
+<filename>_reproduced.abc which is the result of parsing the given file and
+emitting the ABC representation of the token stream. It should leave files
+basically unchanged 
+
+* `test_abclua.lua` Run the full test suite. 
+
+* `tests/abc_to_midi.lua` converts an ABC file to a simple MIDI file. It should render
+most files correctly.
+    
+## API
+
+The basic datastructure is the *song* table. 
+
+    song ->
+        
+        song.token_stream ->    parsed input as a stream of tokens. This is generated by the parser.
+        
+        song.voices ->          each voice in the song (there is alwaays a voice called "default").
+                                song.voices is created when the token stream is compiled (e.g. with compile_abc)
+
+            song.voice[id].stream ->          event stream generated from the token stream
+            song.voice[id].context ->         table representing the current state of the song 
+                                     (e.g. meter, tempo, key)
+        
+            
+        Every token has
+                token.token          The type of this token
+                ...along with custom fields for each token
+            
+        Every event has 
+                event.event         String giving event type
+                event.t             Time of event, in microseconds
+                ...along with custom fields for each event
+                                        
+* `parse_abc(str, [options])`   Parse a single ABC notation string, and return a song structure. The parsed tokens are
+stored in the table `song.token_stream`. Options can be
+    * `no_expand` if **true**, then don't expand macros or include files; instead pass through references unchanged.
+    * `cross_ref` if **true**, then insert cross reference tokens into the stream which indicate the line and character at
+    which each parsed event happened.
+    * `strict` if **true**, then produce warnings for various malformed abc files.
+        
+* `compile_abc(song)` Compile a song. Converts the sequence of tokens in a song into an event stream
+which is stored in song.stream.
+
+
+* `parse_abc_fragment(str, [options])` Parse a fragment of ABC (e.g. 'abc | def'). Returns the token sequence for that fragment.
+
+
+            songs = parse_abc_file('example.abc')
+            -- parse the fragment in the context of the first song loaded
+            parse_abc_fragment('de>d', songs[1].context)
+
+    
+* `parse_abc_multisong(str, [options])` Parse and compile the given string, which can be blocks of ABC and plain text interspersed, separated by blank lines (e.g. an entire songbook). Returns a table of song structures.
+    
+* `parse_abc_file(filename, [options])` Parse and compile the given ABC file, and return a table of songs, one for each tune in the songbook. This is 
+just a convenience for reading a file and calling parse_abc_multisong() on it.
+        
+            songs = parse_abc_file('example.abc')
+            -- songs[1] is the first tune
+            -- songs[2] is the second tune etc.
+                
+        
+* `compile_tokens(tokens, [context])` Convert a token stream into an event stream, with timing information. Optionally takes a context to compile in. Returns the event stream and the modified context.
+        
+            -- parse the fragment in the context of the first song loaded
+            tokens = parse_abc_fragment('de>d')
+            stream, context = compile_tokens(tokens)
+            
+* `precompile_token_stream(tokens, [context], [merge])` Adds pitch and duration information to all notes; but does not expand repeats/parts/voices etc. Modifies the token stream in place, adding
+new fields (e.g. **play_pitch** and **play_duration**). If **merge** is true, then symbol lines are merged into the token stream. By default, this is disabled, because mergeing in symbol information changes the token stream such that it will be emitted incorrectly (symbols will be duplicated in the symbol line and in notes). 
+
+
+* `parse_abc_song_iterator(str)` Returns an function which parses and compiles a tune from a songbook each time it is called. Useful for parsing very large ABC files.
+
+            local content = f:read('*a')
+            for song in parse_abc_song(iterator) do
+                -- do something with the parsed/compiled tune
+            end
+            
+
+* `scan_metadata(song_str)` Scans a single tune string and returns the metadata from the tune (e.g. title, ref no.). This allows quick scanning of tunes without doing a full parse.
+
+* `songbook_block_iterator(str)` Simple iterator which returns the string representing the next tune in a songbook.
+
+            local content = f:read('*a')
+            local meta
+            for block in songbook_block_iterator(content) do
+                meta = scan_metadata(block)
+                if meta.title[1]=='Ashokan Farewell' then
+                    print("Tune found!")
+                end
+            end
+        
+* `emit_abc(tokens)` Return an ABC string represenation of a given token stream
+
+            songs = parse_abc_file('example.abc')
+            -- should print out something close to the first tune in the original example.abc
+            print(token_stream_to_abc(songs[1].token_stream))
+                    
+* `abc_from_songs(songs)` Return a ABC string from a table of songs.
+
+            songs = parse_abc_file('example.abc')
+            -- should print out something close to the original example.abc
+            print(abc_from_songs(songs))
+        
+* `make_midi(song, filename)` Simple MIDI conversion; writes the MIDI file to filename.
+
+            songs = parse_abc_file('example.abc')            
+            make_midi(songs[1], 'example.mid')
+
+## Utility functions
+
+* `diatonic_transpose(tokens, semitones)` Modifies the given *token* stream to transpose all notes and keys by the given number of semitones. This transposes
+notes, grace notes and written chords (e.g. "Cm7/F"). Transposing the event stream (e.g. for playback) only requires changing the **pitch** field.
+
+* `canonical_note_name(num)` returns the note name of an integer (e.g. 0='c', 1='cs').
+
+* `get_note_number(name)` returns the note number of an name (e.g. 'c'=0, 'cs'=1, 'C#'=1, 'Db'=1).
+
+* `validate_token_stream(stream)` makes sure the token stream has **ref**, **title** and **key** fields before notes. Swaps existing ones into place, or creates new ones.
+
+* `trim_event_stream(events, mode, start_time, end_time)` Returns a copy of the given event stream including only events that happened within [start_time, end_time]
+(given in microseconds). Mode can be\
+ **starts** to include any events that start in that period;\
+ **ends** to include only those that end in that period;\
+**any** to include any event that starts or ends;\ 
+**within** to include only those that start and end;\
+and **trim** which is the same as **any** but changes the start time and duration of events so that they fit *exactly* into the given time period.
+
+* `get_note_stream(stream)` Convert an event stream into a stream which contains only **note_on** and **note_off** events (e.g. suitable for conversion to MIDI)
+
+* `get_chord_stream(stream)` Pulls out any written chord definitions (e.g. "Cm7") from the given stream, constructs the corresponding chords, and
+returns them as **note_on**, **note_off** events.
+
+* `merge_streams(streams)` Takes a table of streams, and returns a stream with the events merged in time order.
+            
+
+## Token types
+
+The table below lists all of the token types along with the table subfields they use. All field tokens (i.e. 
+those generated by lines like `T:title` or `[T:title]` have an **inline** field which is true if the token
+was written/should be written in the inline form.
+
+-------------------------------------------------------------------------------------------------------------
+token           description                                ABC Notation fields
+--------------- ------------------------------------------ ------------ -------------------------------------------
+measure_rest    Measure rest.                              `Z4`          **bars** number of bars to rest
+
+chord           Written chord (e.g. "Cm7")                 `"Cm7"`       **base_pitch** root note, as a lower case letter (e.g. 'b')\
+                                                                         **chord_type** string (e.g. 'min' or 'maj')\
+                                                                         **inversion** if present, inversion as a lower case letter\
+
+text            Free quoted text (e.g. "This is free")     `"hello"`     **text** text inside the quotes (without position annotation)\
+                                                                         **position** position of the text:\
+                                                                         can be `<`, `>`, `_`, `^` or `@`
+                                                                        
+header_end      End of the header in the original notation               Does not appear in the output and is not required -- just a convenience.
+
+                                                                         
+overlay         Voice overlay begins.                      `\`                 
+               
+chord_begin     Start of a chord group                      `[`
+
+chord_end       End of a chord group                        `]`
+
+slur_begin      Start of a slur group                       `(`
+
+slur_end        End of a slur group                         `)`
+
+field_text      Metadata field                              T:title     **name** name of the field\
+                                                                        **content** content of the field
+                
+split           Beam split in the score                     <whitespace>
+
+split_line      Line break in the notation                  <newline>
+
+continue_line   Line continuation in the notation           `\`<newline>    
+
+note            A note definition                           `g'2-`       See [note table](#note_table).        
+
+bar             Some form of bar line                       `| |: [n,n`  **type** type of the bar as a text field\
+                                                                         **type** can be:\
+                                                                         => **plain** regular bar `|`\
+                                                                         => **double** double bar `||`\
+                                                                         => **thickthin** `[|`\
+                                                                         => **thinthick** `|]`\
+                                                                         => **start_repeat** `|:`\
+                                                                         => **end_repeat** `:|`\
+                                                                         => **mid_repeat** `:|:`\
+                                                                         => **variant**    `[n`\
+                                                                         \
+                                                                         **start_repeats** number of repeats (colons before bar)\
+                                                                         **end_repeats** number of repeats (colons after bar)\
+                                                                         **variant_range** list of variants\
+                                                                         (e.g. [1-3,6 would become {1,2,3,6})\
+                                                                         **measure** number of this bar (starts at 1; no special accounting for anacrusis)
+                                                                                                                                    
+words           Aligned lyrics                              `w:oh th-is` **lyrics** syllable table. Each element\
+                                                                         of the table has the following fields:\
+                                                                         => **syllable** text of the syllable\
+                                                                         => **advance** notes to hold for or 'bar'\
+                                                                         => **br** original separator: ' ' or '-'\
+                                                                         
+note_length     Length of unadorned notes.                  `L:1/8`      **note_length** integer representing denominator
+
+instruction     Directive.                                  `%%MIDI arg` **directive** which has subfields \
+                                                                         => **directive** the ID of the directive\
+                                                                         => **arguments** list of space separated arguments
+                                                                         
+voice_def       Header voice definition                     `V:ID nm=id` **id** ID of the voice\
+                                                                         **specifiers** list of specifiers. Each specifier has fields:\
+                                                                         => **lhs** Left hand side of the assignment\
+                                                                         => **rhs** Right hand side of the assignment
+
+voice_change    Change of voice (in tune body)              `V:ID nm=id` **id** ID of the voice\
+                                                                         **specifiers** list of specifiers. Each specifier has fields:\
+                                                                         => **lhs** Left hand side of the assignment\
+                                                                         => **rhs** Right hand side of the assignment        
+                                                                         
+parts           Parts indicator in the header.              `P:A2(BC)3`  **parts** which is a table. Each element has:\
+                                                                         => **repeat** repeat count of this part\
+                                                                         => **[1]** the part itself\
+new_part        Part change in the body.                    `P:A`        **part** new part to start.\
+
+meter           Meter definition.                           `M:3/4`     **meter** which has subfields:\
+                                                                        **num** total numerator of the meter\
+                                                                        **den** total denominator of the meter\
+                                                                        **emphasis** beats to emphasise ({0} if simple meter)\
+                                                                        
+key             Key definition                              `K:C dor`    **key** which has subfields:\
+                                                                         **root** root of the key (as lowercase letter)\
+                                                                         [**mode**] mode of the key\
+                                                                         [**accidentals**] accidentals of the key as a table of strings (e.g. '^c')\
+                                                                         [**clef**] a subfield describing the clef, which can have subfields:\
+                                                                         **transpose**, **octave**, **middle**, **clef**, **stafflines**
+                                                                         
+tempo           Tempo of the song.                          `Q:1/4=120`  **tempo** which has subfields:\
+                                                                         => **tempo_rate** number of units per minute\
+                                                                         => [n] \
+                                                                           => **num** numerator of units\
+                                                                           => **den** denominator of units\
+                                                                         e.g. `Q:1/4 1/4=140` becomes\
+                                                                         `{tempo_rate=140, [1]={num=1,den=4}, [2]={num=1,den=4}}`
+
+triplet         Tuplet: following notes to be compressed.   `(3 (3:2:3`  **triplet** triplet definition
+                                                                         **triplet.p**\
+                                                                         **triplet.q** compresses notes by `p/q`\
+                                                                         **triplet.r** for the next `r` notes
+                                                                         
+append_text     Appending to the previous text field.       `+:more`     **name** name of the field we are appending to (i.e. previous field in the source)\
+_field                                                                   **content** content to be appended
+                                                                         
+                                                                                         
+cross_ref       Cross reference to the ABC source. Only                  **line** current line of the ABC source \
+                generated if the *cross_ref* option is used              **at** character of the line 
+                when parsing.
+-------------------------------------------------------------------------------------------------------------
+
+Table: Token types in ABCLua        
+
+#### Note elements #####
+        
+--------------------------------------------------------------------------------------------------------------
+field           description                                subfields
+--------------- ------------------------------------------ ---------------------------------------------------
+[pitch]         Pitch of note as written.                  **note** the note, as a lowercase letter (e.g. 'c')\
+                                                           **octave** octave of the note; 0 = uppercase letter\
+                                                           [**accidental**] the accidental for this note. If present\
+                                                           has two subfields: **num** and **den** representing the fraction
+                                                           of semitones. 0/0 = '=', 1/1='^', 2/1='^^', -1/1='_', -2/1='__' and
+                                                           p/q = '^p/q' or '_p/q' depending on whether p is positive or negative.
+                                                           
+duration        Duration of the note.                      **num** numerator of the duration (fraction of the unit length)\
+                                                           **den** denominator of the duration of this note\
+                                                           **broken** 0 if this note does not have broken rhythm\
+                                                           -n if this note is shortened/next lengthened\
+                                                           n if this lengthened/next shortened\
+                                                           
+[rest]          If this "note" is actually a rest.         If present this note has no pitch and is silent.
+
+[space]         If this "note" is a really a `y` space     If present this note has no pitch or duration.
+
+[measure_rest]  If this "note" is actually a measure rest. **duration** should be interpreted as a fraction of the measure length (instead of note length)
+
+[chord]         Chord written before note ("Dmaj")         See **chord** token.
+
+[text]          Text writen before note (">Annotate")      Array of text elements. See **text** token.
+
+[grace]         Grace notes before this note               List of grace notes; each has a pitch and duration, just as a regular note.
+
+[tie]           If this note is tied.                      Present if note is to be tied.
+
+-----------------------------------------------------------------------------------------------------------------
+
+<a id="note_table"></a> Table: Structure of the note token. Note encompasses all tokens with a duration (notes themselves and rests).
+
+## Event types
+
+After compiling, the event stream tokens are almost the same as the input tokens (with the `token` changed to `event`). Each event also receives:
+
+*  a `t` field indicating the time of that event in microsends. 
+* a `metric_t` field indicating the time of that event in metric units (fraction of a bar). Starts at 1. Note that metric_t *always* advances by
+1 on every bar symbol encountered, even if the bar was not full -- if the ABC file has misformed bars, `metric_t` and `t` can drift apart.
+* a `token_index` field, indicating the token that generated this event. This is useful to determine where repeats, voices parts etc. came from.
+
+The following additional/modified fields are also added:
+
+-------------------------------------------------------------------------------------------------------------
+event           description                                fields
+--------------- ------------------------------------------ --------------------------------------------------------
+abc             A string of abc notation, representing the 
+                next event in the stream. Only generated if
+                the *write_abc_events* option is specified 
+                in the *options* to compile.
+                
+timing_change   New timing information. There is always     **base_note_length** length of unit note length in microseconds\
+                one of these at the start of a song.        **bar_length** length of one measure in microseconds\
+                                                            **beats_in_bar** number of beats in each bar\
+                                                            **note_length** length of unit note (8=1/8th, 4=1/4 etc.)\
+                                                            **beat_length** length of one beat in microseconds\
+                
+note            Note receives duration and real pitch.      **play_duration** Duration of the event in microseconds\
+                                                            **play_pitch**    Pitch of the note in MIDI notes\
+                                                            **play_bars**     Duration of note in bars.\
+                                                            **play_notes**   Duration of the note in note lengths (e.g. 0.25=quaver)\
+                                                            **play_bar_time**      Start time of note, as fraction of one measure.\
+                                                            **lyrics**      List of lyrics that apply to this note (one for each repeat/verse)\
+                                                            
+                                                            
+rest            A rest -- just advances time.               **play_duration**  Duration of rest in microseconds.\
+                                                            **play_bars**      Duration of rest in bars.\
+                                                            **play_notes**     Duration of the note in rest lengths (e.g. 0.25=quaver)\
+                                                            **play_bar_time**  Start time of rest, as fraction of one measure.\
+                                                            
+-------------------------------------------------------------------------------------------------------------
+
+Table: Event types 
+        
+## Development
+`abclua_all.lua` contains the entire parser/emitter/compiler as a single convenient file. 
+For developers who want to modify the ABCLua source, the individual sub-components are in separate .lua files in src. Require "abclua" instead of "abclua_all" to load the module which loads files with these subcomponents.
+
+If you want to modify the source and still use `abclua_all.lua`, modify the files in 
+src and rebuild `abclua_all.lua` by running `lua make_abclua.lua`. 
+Do **not** edit `abclua_all.lua` directly!
+
+
+# Token streams
+Let's look at an example of ABC parsing. `parse_abc_fragment()` takes an ABC notation string and returns a token stream.
+
+    parse_abc_fragment([[X:1
+    T:Title
+    K:G
+    |ab>{c}c|:d1/4a'_g:|]])
+    
+will produce the token stream table. Going through the resulting stream element by element:
+    
+    1 = 
+    {
+       content=1
+       name=ref
+       token=field_text
+    }
+    
+    2 = 
+    {
+       content=Title
+       name=title
+       token=field_text
+    }    
+
+These two fields are setting information fields. Fields that have no effect on the playback or rendering of the song
+have the token type *field_text*, and have a *name* and *content* field. 
+
+    3 = 
+        {
+           key = 
+               {
+                  root=g
+               }
+           token=key
+        }
+        
+This is the representation of the key. Note that the *token* field indicates the type of this token. The *key* field
+has one element -- the *root* of the key, as a lowercase letter.
+
+    4 = 
+        {
+           token=bar
+           bar = 
+               {
+                  type=plain
+               }
+        }
+        
+This is the represenation of the bar symbol (|). The *type* field indicates that this is a plain bar; it could be *double*, *thinthick*, *thickthin*, *start_repeat*, *end_repeat* or *variant*.
+
+    5 = 
+        {
+           note = 
+               {
+                  pitch = 
+                      {
+                         octave=1
+                         note=a
+                      }
+                  duration = 
+                      {
+                         num=1
+                         broken=0
+                         den=1
+                      }
+               }
+           token=note
+        }
+        
+This is a (simple) note element. The *pitch* table holds the pitch of the note, as an *octave* specifier and a lower case *note* name. Note that this is the represenation of the note **as it is written** in ABC. It is not converted to a semitone until the song is **compiled**. 
+
+The *duration* field holds the duration of the note. *num* and *den* give the ratio of the unit note length; if *broken* is non-zero, then this note is to be expanded/contracted, and the following note is contracted/expanded to match. Conversion of *duration* into real-world time happens when the song is compiled.
+
+    6 = 
+        {
+           note = 
+               {
+                  pitch = 
+                      {
+                         note=b
+                         octave=1
+                      }
+                  duration = 
+                      {
+                         den=1
+                         num=1
+                         broken=1
+                      }
+               }
+           token=note
+        }
+        
+This note has a *broken* field of 1, because of the trailing *<* symbol in the source.
+
+    7 = 
+        {
+           note = 
+               {
+                  grace = 
+                      {
+                         1 = 
+                             {
+                                duration = 
+                                    {
+                                       den=1
+                                       num=1
+                                       broken=0
+                                    }
+                                pitch = 
+                                    {
+                                       note=c
+                                       octave=1
+                                    }
+                             }
+                      }
+                  duration = 
+                      {
+                         den=1
+                         num=1
+                         broken=0
+                      }
+                  pitch = 
+                      {
+                         note=c
+                         octave=1
+                      }
+               }
+           token=note
+        }
+    
+This token has a grace note (notated {c}). This creates a *grace* field inside the *note* field. Each grace note is identical in structure to a the *note* field itself, except that it cannot have sub-grace notes.
+
+    8 = 
+        {
+           bar = 
+               {
+                  type=start_repeat
+                  start_reps=1
+               }
+           token=bar
+        }
+    
+This is another *bar* symbol, this time indicating that there is a repeat starting, and that the repeat count (*start_reps*) should be 1.
+
+    9 = 
+        {
+           note = 
+               {
+                  pitch = 
+                      {
+                         note=d
+                         octave=1
+                      }
+                  duration = 
+                      {
+                         broken=0
+                         num=1
+                         den=4
+                      }
+               }
+           token=note
+        }
+
+The effect of the duration modifier ('d1/4') can be seen in the *duration* field.
+
+    10 = 
+        {
+           note = 
+               {
+                  pitch = 
+                      {
+                         note=a
+                         octave=1
+                      }
+                  duration = 
+                      {
+                         den=1
+                         num=1
+                         broken=0
+                      }
+               }
+           token=note
+        }
+
+This note has an *octave* of 2, because it was notated as a lower case letter with a following prime (').
+
+    11 = 
+        {
+           note = 
+               {
+                  pitch = 
+                      {
+                         note=g
+                         accidental=-1
+                         octave=1
+                      }
+                  duration = 
+                      {
+                         den=1
+                         num=1
+                         broken=0
+                      }
+               }
+           token=note
+        }
+        
+This note has a notated accidental ('_g'). The accidental field of the pitch is set accordingly.
+    
+    12 = 
+        {
+           bar = 
+               {
+                  end_reps=1
+                  type=end_repeat
+               }
+           token=bar
+        }
+        
+This is the matching *end_repeat* bar symbol for the *start_repeat* symbol before
+    
+    13 = 
+        {
+           token=split_line
+        }
+        
+Finally, we have a *split_line* token. Line breaks in the source are recorded in the token stream. They can be supressed by
+following the line with a continuation character \. 
+
+
+## Event streams
+
+If we compile the above fragment with 
+
+    compile_tokens(parse_abc_fragment([[X:1
+    T:Title
+    K:G
+    |ab>{c}c|:d1/4a'_g:|]]))
+    
+then we get the *event stream* representation of the song. This is a table including each event in the stream in time order.
+This expands any repeats in the stream; expands multiple parts; separates out individual voices; computes the pitch of
+notes according to the key signature and transpose settings and computes the duration of notes in real time units. Again, going through each resulting element, we have:
+
+    1 = 
+        {
+           event=abc
+           abc=X:1
+
+           t=0
+        }
+        
+Every token stream event always results in the ABC notation for the event being inserted into the event stream. This 
+allows display of the ABC events during playback, for example. We'll skip future *abc* events. Note the *t* field indicating
+that this event occurs at t=0 microseconds.
+        
+    
+    2 = 
+        {
+           content=1
+           event=field_text
+           name=ref
+           t=0
+        }
+        
+    4 = 
+    {
+       content=Title
+       event=field_text
+       name=title
+       t=0
+    }
+    
+    6 = 
+    {
+       t=0
+       event=key
+       key = 
+           {
+              root=g
+           }
+    }
+    8 = 
+    {
+       bar = 
+           {
+              type=plain
+           }
+       event=bar
+       t=0
+    }
+
+        
+These events are almost identical to the original token events; the only change is the change of the identifier to *event* and the addition of the *t* field.
+
+    10 = 
+        {
+           duration=500000
+           note = 
+               {
+                  duration = 
+                      {
+                         den=1
+                         broken=0
+                         num=1
+                      }
+                  pitch = 
+                      {
+                         octave=1
+                         note=a
+                      }
+               }
+           pitch=81
+           event=note
+           t=0
+        }
+        
+This note event now has new fields: *duration* which is the duration of the note in microseconds, and *pitch* which is 
+the MIDI note number for this event. 
+
+    12 = 
+        {
+           duration=750000
+           note = 
+               {
+                  duration = 
+                      {
+                         den=1
+                         broken=1
+                         num=1
+                      }
+                  pitch = 
+                      {
+                         octave=1
+                         note=b
+                      }
+               }
+           pitch=83
+           event=note
+           t=500000
+        }
+    14 = 
+        {
+           duration=250000
+           note = 
+               {
+                  duration = 
+                      {
+                         den=1
+                         broken=0
+                         num=1
+                      }
+                  grace = 
+                      { ... }
+                  pitch = 
+                      {
+                         octave=1
+                         note=c
+                      }
+               }
+           pitch=72
+           event=note
+           t=1250000
+        }
+        
+The effect of the broken rhythm can be seen in the *duration* and *t* fields of these events. 
+
+    16 = 
+        {
+           bar = 
+               {
+                  type=start_repeat
+                  start_reps=1
+               }
+           event=bar
+           t=1500000
+        }
+    18 = 
+        {
+           duration=125000
+           note = 
+               {
+                  duration = 
+                      {
+                         broken=0
+                         den=4
+                         num=1
+                      }
+                  pitch = 
+                      {
+                         octave=1
+                         note=d
+                      }
+               }
+           pitch=74
+           event=note
+           t=2625000
+        }
+    20 = 
+        {
+           duration=500000
+           note = 
+               {
+                  duration = 
+                      {
+                         den=1
+                         broken=0
+                         num=1
+                      }
+                  pitch = 
+                      {
+                         octave=1
+                         note=a
+                      }
+               }
+           pitch=81
+           event=note
+           t=2750000
+        }
+    22 = 
+        {
+           duration=500000
+           note = 
+               {
+                  duration = 
+                      {
+                         den=1
+                         broken=0
+                         num=1
+                      }
+                  pitch = 
+                      {
+                         accidental=-1
+                         octave=1
+                         note=g
+                      }
+               }
+           pitch=78
+           event=note
+           t=3250000
+        }
+    24 = 
+        {
+           bar = 
+               {
+                  end_reps=1
+                  type=end_repeat
+               }
+           event=bar
+           t=3750000
+        }
+    25={same as 17, with new t}
+    26={same as 18, with new t}
+    27={same as 19, with new t}
+    28={same as 20, with new t}
+    29={same as 21, with new t}
+    30={same as 22, with new t}
+    31={same as 23, with new t}
+    32={same as 24, with new t}
+
+Note the effect of the repeat indicator has inserted references to the previous notes in elements 25->32.
+    
+
+
+## Macros and includes
+
+### Transposing macros
+Transposing macros are supported, but only work with notes without explicit octave
+symbols. For example:
+
+    m:~n2={op}n2
+    A2 b2 c'2    
+
+produces
+
+    {Bc}A2 {c'd'}b2 c'2 
+    
+because the macro does not match n'2. It is not clear whether this is the behavour the
+standard intended.
+
+
+###Macro expansion
+Macros are expanded as they are read, so they will appear in the token stream expanded. The 
+macro definitions are stripped from the song. So `reproduce_abc.lua` will turn        
+
+    m:a=g
+    abc        
+
+into
+
+    gbc
+    
+### Includes 
+        
+        I:abc-include file.abc
+        
+will include the `file.abc`. But note that the instruction 
+field will not appear in the token stream -- instead the contents of "file.abc" 
+will appear in place. If a file is included more than once inside a song, all 
+includes except the first are ignored. This eliminates recursive includes but
+might have confounding effects.
+        
+### Disabling expansion
+Macro expansion and abc-include can be disabled by setting `no_expand=true` in the options passed to 
+`parse_abc_multisong()`, `parse_abc_file()` or `parse_abc_fragment()`. Example:
+
+    parse_abc_file('macros.abc', {no_expand=false}) -- parses the file with macros enabled
+    parse_abc_file('macros.abc', {no_expand=true}) -- parses the file with macros disabled, macro fields are passed through
+
+
+## License    
+    Licensened under the BSD 3 clause license.
+        
+    * Copyright (c) 2013, John Williamson
+    * All rights reserved.
+    *
+    * Redistribution and use in source and binary forms, with or without
+    * modification, are permitted provided that the following conditions are met:
+    *     * Redistributions of source code must retain the above copyright
+    *       notice, this list of conditions and the following disclaimer.
+    *     * Redistributions in binary form must reproduce the above copyright
+    *       notice, this list of conditions and the following disclaimer in the
+    *       documentation and/or other materials provided with the distribution.
+    *     * Neither the name of the <organization> nor the
+    *       names of its contributors may be used to endorse or promote products
+    *       derived from this software without specific prior written permission.
+    *
+    * THIS SOFTWARE IS PROVIDED BY <copyright holder> ``AS IS'' AND ANY
+    * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+    * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    * DISCLAIMED. IN NO EVENT SHALL <copyright holder> BE LIABLE FOR ANY
+    * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+    * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+    * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+    * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.**
+     
+
+     
